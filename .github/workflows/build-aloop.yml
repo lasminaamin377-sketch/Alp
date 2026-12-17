@@ -1,0 +1,69 @@
+name: Build snd-aloop
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_url:
+        description: "URL Kernel.tar.gz dari Samsung (mis. aset GitHub Release)"
+        required: true
+      android:
+        description: "Kode versi Android: q=10, r=11, s=12"
+        default: "s"
+      platform:
+        description: "Versi Android (angka)"
+        default: "12"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      ARCH: arm64
+      ANDROID_MAJOR_VERSION: ${{ inputs.android }}
+      PLATFORM_VERSION: ${{ inputs.platform }}
+      KREL: "4.14.113-24824147"
+    steps:
+      - uses: actions/checkout@v4   # repo harus berisi config.txt dari HP
+
+      - name: Paket build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2
+          sudo ln -sf /usr/bin/python2 /usr/local/bin/python
+
+      - name: Toolchain GCC 4.9
+        run: |
+          git clone --depth=1 -b android-9.0.0_r61 \
+            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 gcc
+
+      - name: Source kernel
+        run: |
+          mkdir kernel
+          curl -fL "${{ inputs.kernel_url }}" -o Kernel.tar.gz
+          tar -xzf Kernel.tar.gz -C kernel
+
+      - name: Konfigurasi
+        working-directory: kernel
+        run: |
+          cp ../config.txt .config
+          ./scripts/config --enable SND_DRIVERS --module SND_ALOOP \
+            --disable LOCALVERSION_AUTO \
+            --set-str LOCALVERSION "-24824147"
+          make CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
+            HOSTCFLAGS="-fcommon" LOCALVERSION= olddefconfig
+
+      - name: Kompilasi (penuh, agar CRC modversions terbentuk)
+        working-directory: kernel
+        run: |
+          make -j$(nproc) CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
+            HOSTCFLAGS="-fcommon" LOCALVERSION=
+
+      - name: Cek versi
+        working-directory: kernel
+        run: |
+          test "$(cat include/config/kernel.release)" = "$KREL"
+          strings sound/drivers/snd-aloop.ko | grep vermagic
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snd-aloop
+          path: kernel/sound/drivers/snd-aloop.ko
