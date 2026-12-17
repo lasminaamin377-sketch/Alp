@@ -30,20 +30,20 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Cek config.txt
-        run: test -f config.txt || { echo "::error::config.txt tidak ada di root repo" | tee -a "$LOG"; exit 1; }
+        run: grep -q '^CONFIG_SOUND=y' config.txt || { echo "::error::config.txt tidak ada atau salah" | tee -a "$LOG"; exit 1; }
 
       - name: Paket build
         run: |
           exec > >(tee -a "$LOG") 2>&1
           echo "### LANGKAH: Paket build"
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2 libtinfo5 libncurses5
           sudo ln -sf /usr/bin/python2 /usr/local/bin/python
 
       - name: Toolchain GCC 4.9
         run: |
           exec > >(tee -a "$LOG") 2>&1
-          echo "### LANGKAH: Toolchain"
+          echo "### LANGKAH: Toolchain GCC"
           git clone --depth=1 -b android-9.0.0_r61 \
             https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 gcc
           echo "CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android-" >> "$GITHUB_ENV"
@@ -58,55 +58,45 @@ jobs:
           curl -fL "$KERNEL_URL" -o Kernel.tar.gz
           tar -xzf Kernel.tar.gz -C src
           CFG=$(find "$PWD/src" -maxdepth 6 -path '*/scripts/config' -print -quit)
-          if [ -z "$CFG" ]; then
-            echo "::error::Arsip tidak berisi source kernel. Isinya:"
-            find src -maxdepth 3 | sed -n '1,60p'
+          test -n "$CFG" || { echo "::error::Arsip tidak berisi source kernel"; exit 1; }
+          echo "KDIR=${CFG%/scripts/config}" >> "$GITHUB_ENV"
+
+      - name: Toolchain Clang
+        run: |
+          exec > >(tee -a "$LOG") 2>&1
+          echo "### LANGKAH: Toolchain Clang"
+          git clone --depth=1 --filter=blob:none --sparse -b android-9.0.0_r1 \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clangrepo
+          git -C clangrepo sparse-checkout set clang-4691093
+          if [ ! -x clangrepo/clang-4691093/bin/clang ]; then
+            echo "::error::clang-4691093 tidak ada di tag ini. Yang tersedia:"
+            git -C clangrepo ls-tree --name-only HEAD
             exit 1
           fi
-          echo "KDIR=${CFG%/scripts/config}" >> "$GITHUB_ENV"
+          mkdir -p "$KDIR/toolchain"
+          rm -rf "$KDIR/toolchain/clang-4691093"
+          ln -s "$GITHUB_WORKSPACE/clangrepo/clang-4691093" "$KDIR/toolchain/clang-4691093"
+          "$KDIR/toolchain/clang-4691093/bin/clang" --version
 
       - name: Konfigurasi
         run: |
           exec > >(tee -a "$LOG") 2>&1
           echo "### LANGKAH: Konfigurasi"
-          trap 'echo "::error::Baris $LINENO: $BASH_COMMAND"' ERR
           cp config.txt "$KDIR/.config"
           sed -i 's/\r$//' "$KDIR/.config"
           cd "$KDIR"
-
-          cek() {
-            echo "===== $1 ====="
-            for s in MODULES MODVERSIONS SOUND SND SND_DRIVERS SND_PCM SND_ALOOP; do
-              grep -E "^(# )?CONFIG_$s[ =]" .config || echo "CONFIG_$s: tidak ada"
-            done
-          }
-
-          echo "Baris config.txt: $(wc -l < .config)"
-          cek "SEBELUM"
           bash scripts/config --enable SND_DRIVERS --module SND_ALOOP \
             --disable LOCALVERSION_AUTO \
             --set-str LOCALVERSION -24824147
-          make HOSTCFLAGS=-fcommon LOCALVERSION= olddefconfig
-          cek "SESUDAH"
-
-          if ! grep -q '^CONFIG_SND_ALOOP=m' .config; then
-            if ! grep -q '^CONFIG_MODULES=y' .config; then
-              echo "::error::PENYEBAB: CONFIG_MODULES mati"
-            elif ! grep -qE '^CONFIG_SOUND=[ym]' .config; then
-              echo "::error::PENYEBAB: CONFIG_SOUND mati"
-            elif ! grep -qE '^CONFIG_SND=[ym]' .config; then
-              echo "::error::PENYEBAB: CONFIG_SND mati"
-            else
-              echo "::error::PENYEBAB: dependensi Kconfig belum terpenuhi"
-            fi
-            grep -n -A8 '^config SND_ALOOP' sound/drivers/Kconfig || echo "SND_ALOOP tidak ada di source ini"
-            exit 1
-          fi
+          make CROSS_COMPILE="$CROSS_COMPILE" CLANG_TRIPLE=aarch64-linux-gnu- \
+            HOSTCFLAGS=-fcommon LOCALVERSION= olddefconfig
+          grep -q '^CONFIG_SND_ALOOP=m' .config || { echo "::error::SND_ALOOP gagal aktif"; exit 1; }
 
       - name: Kompilasi
         run: |
           echo "### LANGKAH: Kompilasi" | tee -a "$LOG"
-          make -C "$KDIR" -j$(nproc) HOSTCFLAGS=-fcommon LOCALVERSION= 2>&1 | tee -a "$LOG"
+          make -C "$KDIR" -j$(nproc) CROSS_COMPILE="$CROSS_COMPILE" CLANG_TRIPLE=aarch64-linux-gnu- \
+            HOSTCFLAGS=-fcommon LOCALVERSION= 2>&1 | tee -a "$LOG"
 
       - name: Cek versi
         run: |
@@ -128,7 +118,7 @@ jobs:
             echo '## Diagnosis'
             echo '```'
             grep '^### LANGKAH' "$LOG" | tail -1 || true
-            grep -E -m30 'PENYEBAB|::error|error:|\*\*\*' "$LOG" || true
+            grep -E -m30 '::error|error:|\*\*\*|No such file' "$LOG" || true
             echo '--- 40 baris terakhir ---'
             tail -40 "$LOG"
             echo '```'
