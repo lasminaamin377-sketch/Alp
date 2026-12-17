@@ -25,20 +25,25 @@ jobs:
       ANDROID_MAJOR_VERSION: ${{ inputs.android }}
       PLATFORM_VERSION: ${{ inputs.platform }}
       KREL: "4.14.113-24824147"
+      LOG: ${{ github.workspace }}/diag.log
     steps:
       - uses: actions/checkout@v4
 
       - name: Cek config.txt
-        run: test -f config.txt || { echo "::error::config.txt tidak ada di root repo"; exit 1; }
+        run: test -f config.txt || { echo "::error::config.txt tidak ada di root repo" | tee -a "$LOG"; exit 1; }
 
       - name: Paket build
         run: |
+          exec > >(tee -a "$LOG") 2>&1
+          echo "### LANGKAH: Paket build"
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2
           sudo ln -sf /usr/bin/python2 /usr/local/bin/python
 
       - name: Toolchain GCC 4.9
         run: |
+          exec > >(tee -a "$LOG") 2>&1
+          echo "### LANGKAH: Toolchain"
           git clone --depth=1 -b android-9.0.0_r61 \
             https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 gcc
           echo "CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android-" >> "$GITHUB_ENV"
@@ -47,6 +52,8 @@ jobs:
         env:
           KERNEL_URL: ${{ inputs.kernel_url }}
         run: |
+          exec > >(tee -a "$LOG") 2>&1
+          echo "### LANGKAH: Source kernel"
           mkdir src
           curl -fL "$KERNEL_URL" -o Kernel.tar.gz
           tar -xzf Kernel.tar.gz -C src
@@ -60,6 +67,8 @@ jobs:
 
       - name: Konfigurasi
         run: |
+          exec > >(tee -a "$LOG") 2>&1
+          echo "### LANGKAH: Konfigurasi"
           trap 'echo "::error::Baris $LINENO: $BASH_COMMAND"' ERR
           cp config.txt "$KDIR/.config"
           sed -i 's/\r$//' "$KDIR/.config"
@@ -73,9 +82,7 @@ jobs:
           }
 
           echo "Baris config.txt: $(wc -l < .config)"
-          grep -m1 'Kernel Configuration' .config || echo "Header config tidak ada"
           cek "SEBELUM"
-
           bash scripts/config --enable SND_DRIVERS --module SND_ALOOP \
             --disable LOCALVERSION_AUTO \
             --set-str LOCALVERSION -24824147
@@ -84,13 +91,13 @@ jobs:
 
           if ! grep -q '^CONFIG_SND_ALOOP=m' .config; then
             if ! grep -q '^CONFIG_MODULES=y' .config; then
-              echo "::error::PENYEBAB: CONFIG_MODULES mati, kernel ini tidak mendukung modul .ko"
+              echo "::error::PENYEBAB: CONFIG_MODULES mati"
             elif ! grep -qE '^CONFIG_SOUND=[ym]' .config; then
               echo "::error::PENYEBAB: CONFIG_SOUND mati"
             elif ! grep -qE '^CONFIG_SND=[ym]' .config; then
-              echo "::error::PENYEBAB: CONFIG_SND (ALSA) mati"
+              echo "::error::PENYEBAB: CONFIG_SND mati"
             else
-              echo "::error::PENYEBAB: dependensi Kconfig belum terpenuhi, lihat definisi di bawah"
+              echo "::error::PENYEBAB: dependensi Kconfig belum terpenuhi"
             fi
             grep -n -A8 '^config SND_ALOOP' sound/drivers/Kconfig || echo "SND_ALOOP tidak ada di source ini"
             exit 1
@@ -98,12 +105,14 @@ jobs:
 
       - name: Kompilasi
         run: |
-          make -C "$KDIR" -j$(nproc) HOSTCFLAGS=-fcommon LOCALVERSION= 2>&1 | tee build.log
+          echo "### LANGKAH: Kompilasi" | tee -a "$LOG"
+          make -C "$KDIR" -j$(nproc) HOSTCFLAGS=-fcommon LOCALVERSION= 2>&1 | tee -a "$LOG"
 
       - name: Cek versi
         run: |
+          exec > >(tee -a "$LOG") 2>&1
+          echo "### LANGKAH: Cek versi"
           REL=$(cat "$KDIR/include/config/kernel.release")
-          echo "Versi: $REL"
           test "$REL" = "$KREL" || { echo "::error::Versi $REL, seharusnya $KREL"; exit 1; }
           strings "$KDIR/sound/drivers/snd-aloop.ko" | grep vermagic
 
@@ -114,4 +123,13 @@ jobs:
 
       - name: Lapor error
         if: failure()
-        run: grep -nE -m30 'error:|\*\*\*' build.log || echo "Gagal sebelum kompilasi, lihat langkah bertanda merah"
+        run: |
+          {
+            echo '## Diagnosis'
+            echo '```'
+            grep '^### LANGKAH' "$LOG" | tail -1 || true
+            grep -E -m30 'PENYEBAB|::error|error:|\*\*\*' "$LOG" || true
+            echo '--- 40 baris terakhir ---'
+            tail -40 "$LOG"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
