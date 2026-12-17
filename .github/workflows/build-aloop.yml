@@ -60,13 +60,41 @@ jobs:
 
       - name: Konfigurasi
         run: |
+          trap 'echo "::error::Baris $LINENO: $BASH_COMMAND"' ERR
           cp config.txt "$KDIR/.config"
+          sed -i 's/\r$//' "$KDIR/.config"
           cd "$KDIR"
+
+          cek() {
+            echo "===== $1 ====="
+            for s in MODULES MODVERSIONS SOUND SND SND_DRIVERS SND_PCM SND_ALOOP; do
+              grep -E "^(# )?CONFIG_$s[ =]" .config || echo "CONFIG_$s: tidak ada"
+            done
+          }
+
+          echo "Baris config.txt: $(wc -l < .config)"
+          grep -m1 'Kernel Configuration' .config || echo "Header config tidak ada"
+          cek "SEBELUM"
+
           bash scripts/config --enable SND_DRIVERS --module SND_ALOOP \
             --disable LOCALVERSION_AUTO \
             --set-str LOCALVERSION -24824147
           make HOSTCFLAGS=-fcommon LOCALVERSION= olddefconfig
-          grep -q '^CONFIG_SND_ALOOP=m' .config || { echo "::error::SND_ALOOP gagal aktif"; exit 1; }
+          cek "SESUDAH"
+
+          if ! grep -q '^CONFIG_SND_ALOOP=m' .config; then
+            if ! grep -q '^CONFIG_MODULES=y' .config; then
+              echo "::error::PENYEBAB: CONFIG_MODULES mati, kernel ini tidak mendukung modul .ko"
+            elif ! grep -qE '^CONFIG_SOUND=[ym]' .config; then
+              echo "::error::PENYEBAB: CONFIG_SOUND mati"
+            elif ! grep -qE '^CONFIG_SND=[ym]' .config; then
+              echo "::error::PENYEBAB: CONFIG_SND (ALSA) mati"
+            else
+              echo "::error::PENYEBAB: dependensi Kconfig belum terpenuhi, lihat definisi di bawah"
+            fi
+            grep -n -A8 '^config SND_ALOOP' sound/drivers/Kconfig || echo "SND_ALOOP tidak ada di source ini"
+            exit 1
+          fi
 
       - name: Kompilasi
         run: |
