@@ -22,7 +22,7 @@ jobs:
       PLATFORM_VERSION: ${{ inputs.platform }}
       KREL: "4.14.113-24824147"
     steps:
-      - uses: actions/checkout@v4   # repo harus berisi config.txt dari HP
+      - uses: actions/checkout@v4
 
       - name: Paket build
         run: |
@@ -40,16 +40,26 @@ jobs:
           mkdir kernel
           curl -fL "${{ inputs.kernel_url }}" -o Kernel.tar.gz
           tar -xzf Kernel.tar.gz -C kernel
+          if [ ! -f kernel/Makefile ]; then
+            d=$(dirname "$(find kernel -maxdepth 3 -name Makefile | head -1)")
+            mv "$d"/* kernel/
+          fi
+          ls kernel | head -30
 
       - name: Konfigurasi
         working-directory: kernel
         run: |
           cp ../config.txt .config
-          ./scripts/config --enable SND_DRIVERS --module SND_ALOOP \
-            --disable LOCALVERSION_AUTO \
-            --set-str LOCALVERSION "-24824147"
+          sed -i '/^CONFIG_SND_DRIVERS[= ]/d;/^# CONFIG_SND_DRIVERS /d;/^CONFIG_SND_ALOOP[= ]/d;/^# CONFIG_SND_ALOOP /d;/^CONFIG_LOCALVERSION_AUTO[= ]/d;/^# CONFIG_LOCALVERSION_AUTO /d;/^CONFIG_LOCALVERSION=/d' .config
+          cat >> .config <<'EOF'
+          CONFIG_SND_DRIVERS=y
+          CONFIG_SND_ALOOP=m
+          # CONFIG_LOCALVERSION_AUTO is not set
+          CONFIG_LOCALVERSION="-24824147"
+          EOF
           make CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
             HOSTCFLAGS="-fcommon" LOCALVERSION= olddefconfig
+          grep -E "SND_ALOOP|SND_DRIVERS|LOCALVERSION" .config
 
       - name: Kompilasi (penuh, agar CRC modversions terbentuk)
         working-directory: kernel
