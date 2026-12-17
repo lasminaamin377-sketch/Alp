@@ -37,14 +37,22 @@ jobs:
 
       - name: Source kernel
         run: |
-          mkdir kernel
+          mkdir raw
           curl -fL "${{ inputs.kernel_url }}" -o Kernel.tar.gz
-          tar -xzf Kernel.tar.gz -C kernel
-          if [ ! -f kernel/Makefile ]; then
-            d=$(dirname "$(find kernel -maxdepth 3 -name Makefile | head -1)")
-            mv "$d"/* kernel/
+          tar -xzf Kernel.tar.gz -C raw
+          echo "Isi hasil ekstrak:"
+          ls raw | head -30
+          f=$(find raw -maxdepth 5 -path '*/arch/arm64/Kconfig' | head -1)
+          if [ -z "$f" ]; then
+            echo "GAGAL: source kernel (arch/arm64) tidak ditemukan"
+            find raw -maxdepth 3 | head -60
+            exit 1
           fi
+          d=${f%/arch/arm64/Kconfig}
+          echo "Akar kernel: $d"
+          mv "$d" kernel
           ls kernel | head -30
+          head -8 kernel/Makefile
 
       - name: Konfigurasi
         working-directory: kernel
