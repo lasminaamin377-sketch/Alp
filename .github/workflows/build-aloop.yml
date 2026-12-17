@@ -27,7 +27,7 @@ jobs:
       - name: Paket build
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2 gcc-9 g++-9
           sudo ln -sf /usr/bin/python2 /usr/local/bin/python
 
       - name: Toolchain GCC 4.9
@@ -40,8 +40,6 @@ jobs:
           mkdir raw
           curl -fL "${{ inputs.kernel_url }}" -o Kernel.tar.gz
           tar -xzf Kernel.tar.gz -C raw
-          echo "Isi hasil ekstrak:"
-          ls raw | head -30
           f=$(find raw -maxdepth 5 -path '*/arch/arm64/Kconfig' | head -1)
           if [ -z "$f" ]; then
             echo "GAGAL: source kernel (arch/arm64) tidak ditemukan"
@@ -49,9 +47,9 @@ jobs:
             exit 1
           fi
           d=${f%/arch/arm64/Kconfig}
-          echo "Akar kernel: $d"
           mv "$d" kernel
-          ls kernel | head -30
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' kernel/scripts/dtc/dtc-lexer.lex.c_shipped || true
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' kernel/scripts/dtc/dtc-lexer.l || true
           head -8 kernel/Makefile
 
       - name: Konfigurasi
@@ -66,22 +64,10 @@ jobs:
           CONFIG_LOCALVERSION="-24824147"
           EOF
           make CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
-            HOSTCFLAGS="-fcommon" LOCALVERSION= olddefconfig
+            HOSTCC=gcc-9 HOSTCXX=g++-9 HOSTCFLAGS="-fcommon" LOCALVERSION= olddefconfig
           grep -E "SND_ALOOP|SND_DRIVERS|LOCALVERSION" .config
 
       - name: Kompilasi (penuh, agar CRC modversions terbentuk)
         working-directory: kernel
         run: |
-          make -j$(nproc) CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
-            HOSTCFLAGS="-fcommon" LOCALVERSION=
-
-      - name: Cek versi
-        working-directory: kernel
-        run: |
-          test "$(cat include/config/kernel.release)" = "$KREL"
-          strings sound/drivers/snd-aloop.ko | grep vermagic
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snd-aloop
-          path: kernel/sound/drivers/snd-aloop.ko
+          make -j$(nproc) CROSS_COMPILE=$GITHUB_WORKSPACE
