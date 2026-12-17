@@ -6,6 +6,7 @@ on:
       kernel_url:
         description: "URL Kernel.tar.gz dari Samsung (mis. aset GitHub Release)"
         required: true
+        default: "https://github.com/SaicharanKandukuri/samsung-m31-kernel/archive/refs/tags/0.0.1.tar.gz"
       android:
         description: "Kode versi Android: q=10, r=11, s=12"
         default: "s"
@@ -16,6 +17,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
     env:
       ARCH: arm64
       ANDROID_MAJOR_VERSION: ${{ inputs.android }}
@@ -24,50 +28,89 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Paket build
+      - name: Siapkan
+        id: siap
+        continue-on-error: true
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2 gcc-9 g++-9
-          sudo ln -sf /usr/bin/python2 /usr/local/bin/python
+          mkdir -p log
+          {
+            ls -la
+            test -f config.txt || { echo "GAGAL: config.txt tidak ada di repo"; exit 1; }
+            echo "config.txt ditemukan"
+          } 2>&1 | tee log/siap.log
+
+      - name: Paket build
+        id: paket
+        continue-on-error: true
+        run: |
+          mkdir -p log
+          {
+            sudo apt-get update
+            sudo apt-get install -y bc bison flex libssl-dev libelf-dev python2 gcc-9 g++-9
+            sudo ln -sf /usr/bin/python2 /usr/local/bin/python
+          } 2>&1 | tee log/paket.log
 
       - name: Toolchain GCC 4.9
+        id: tc
+        continue-on-error: true
         run: |
-          git clone --depth=1 -b android-9.0.0_r61 \
-            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 gcc
+          mkdir -p log
+          {
+            git clone --depth=1 -b android-9.0.0_r61 \
+              https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 gcc
+            ls gcc/bin | head -5
+          } 2>&1 | tee log/tc.log
 
       - name: Source kernel
+        id: src
+        continue-on-error: true
         run: |
-          mkdir raw
-          curl -fL "${{ inputs.kernel_url }}" -o Kernel.tar.gz
-          tar -xzf Kernel.tar.gz -C raw
-          f=$(find raw -maxdepth 5 -path '*/arch/arm64/Kconfig' | head -1)
-          if [ -z "$f" ]; then
-            echo "GAGAL: source kernel (arch/arm64) tidak ditemukan"
-            find raw -maxdepth 3 | head -60
-            exit 1
-          fi
-          d=${f%/arch/arm64/Kconfig}
-          mv "$d" kernel
-          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' kernel/scripts/dtc/dtc-lexer.lex.c_shipped || true
-          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' kernel/scripts/dtc/dtc-lexer.l || true
-          head -8 kernel/Makefile
+          mkdir -p log
+          {
+            mkdir raw
+            curl -fL "${{ inputs.kernel_url }}" -o Kernel.tar.gz
+            tar -xzf Kernel.tar.gz -C raw
+            f=$(find raw -maxdepth 5 -path '*/arch/arm64/Kconfig' | head -1)
+            if [ -z "$f" ]; then
+              echo "GAGAL: source kernel (arch/arm64) tidak ditemukan"
+              find raw -maxdepth 3 | head -60
+              exit 1
+            fi
+            d=${f%/arch/arm64/Kconfig}
+            mv "$d" kernel
+            head -8 kernel/Makefile
+          } 2>&1 | tee log/src.log
 
       - name: Konfigurasi
+        id: conf
+        if: steps.siap.outcome == 'success' && steps.paket.outcome == 'success' && steps.tc.outcome == 'success' && steps.src.outcome == 'success'
+        continue-on-error: true
         working-directory: kernel
         run: |
-          cp ../config.txt .config
-          sed -i '/^CONFIG_SND_DRIVERS[= ]/d;/^# CONFIG_SND_DRIVERS /d;/^CONFIG_SND_ALOOP[= ]/d;/^# CONFIG_SND_ALOOP /d;/^CONFIG_LOCALVERSION_AUTO[= ]/d;/^# CONFIG_LOCALVERSION_AUTO /d;/^CONFIG_LOCALVERSION=/d' .config
-          cat >> .config <<'EOF'
-          CONFIG_SND_DRIVERS=y
-          CONFIG_SND_ALOOP=m
-          # CONFIG_LOCALVERSION_AUTO is not set
-          CONFIG_LOCALVERSION="-24824147"
-          EOF
-          make CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
-            HOSTCC=gcc-9 HOSTCXX=g++-9 HOSTCFLAGS="-fcommon" LOCALVERSION= olddefconfig
-          grep -E "SND_ALOOP|SND_DRIVERS|LOCALVERSION" .config
+          {
+            cp ../config.txt .config
+            sed -i '/^CONFIG_SND_DRIVERS[= ]/d;/^# CONFIG_SND_DRIVERS /d;/^CONFIG_SND_ALOOP[= ]/d;/^# CONFIG_SND_ALOOP /d;/^CONFIG_LOCALVERSION_AUTO[= ]/d;/^# CONFIG_LOCALVERSION_AUTO /d;/^CONFIG_LOCALVERSION=/d' .config
+            printf '%s\n' 'CONFIG_SND_DRIVERS=y' 'CONFIG_SND_ALOOP=m' '# CONFIG_LOCALVERSION_AUTO is not set' 'CONFIG_LOCALVERSION="-24824147"' >> .config
+            make CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
+              HOSTCC=gcc-9 HOSTCXX=g++-9 LOCALVERSION= olddefconfig
+            grep -E "SND_ALOOP|SND_DRIVERS|LOCALVERSION" .config
+          } 2>&1 | tee ../log/conf.log
 
-      - name: Kompilasi (penuh, agar CRC modversions terbentuk)
+      - name: Bangun alat host
+        id: host
+        if: steps.conf.outcome == 'success'
+        continue-on-error: true
         working-directory: kernel
         run: |
-          make -j$(nproc) CROSS_COMPILE=$GITHUB_WORKSPACE
+          {
+            make CROSS_COMPILE=$GITHUB_WORKSPACE/gcc/bin/aarch64-linux-android- \
+              HOSTCC=gcc-9 HOSTCXX=g++-9 LOCALVERSION= scripts
+          } 2>&1 | tee ../log/host.log
+
+      - name: Kompilasi
+        id: kompil
+        if: steps.conf.outcome == 'success'
+        continue-on-error: true
+        working-directory: kernel
+        run: |
+          {
